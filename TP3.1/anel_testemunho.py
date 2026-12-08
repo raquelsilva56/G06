@@ -38,8 +38,8 @@ def _():
        comparado com a pesquisa em largura.
     4. **BMC (alínea 4)** com identificação da regra e do processo em cada passo, e uma função `e_traco` que
        confirma que o traço é mesmo um traço do sistema.
-    5. **Comparação (alínea 5) e bónus.** Medi os tempos para $N$ crescente (incluindo onde cada algoritmo
-       deixa de responder) e escrevi o invariante à mão para a $k$-indução reforçada.
+    5. **Comparação (alínea 5).** Medi os tempos para $N$ crescente (incluindo onde cada algoritmo
+       deixa de responder).
     6. **Testes.** Todas as funções `test_*` correm com `pytest anel_testemunho.py`.
 
     **Recursos utilizados** (do material da UC):
@@ -57,6 +57,8 @@ def _():
       * Cap4_Verificacao_de_Modelos_parte1–3.md: $k$-invariantes e invariantes relativos, interpolantes,
         CFAs, PDR, CHCs e o exemplo do barqueiro (que serviu de modelo para o sistema de CHCs de `e_invariante`).
     * **Ficha da TP**: foi usada para a função de interpolantes.
+
+    Recurso de LLM com o link para o diálogo no fim do notebook.
     """)
 
 
@@ -72,8 +74,7 @@ def _():
     **Representação.** Como o `pdr_lia.py` (alínea 3) só aceita variáveis `Int`, cada booleano é um
     `Int` restringido a $\{0,1\}$ (`1` = verdadeiro). A restrição de domínio
     $\mathsf{dom}(X)\equiv\bigwedge_v 0\le v\le 1$ está **dentro de $\mathsf{T}$**, aplicada a $X$ e a $X'$,
-    para valer em **todos** os ramos que escrevem em $X'$. Como a $k$-indução parte de estados
-    arbitrários, sem isto veria estados com, por exemplo, $w_i=5$.
+    para valer em **todos** os ramos que escrevem em $X'$.
 
     **Representação do SFOTS.** Segue o padrão dos notebooks do capítulo 3: `estado(tag)` devolve um
     dicionário `{nome: variável z3}`, e `I`, `E` são funções `estado -> fórmula`, `T` é uma função
@@ -103,88 +104,81 @@ class SFOTS:
 
     X: list
 
-    def estado(self, tag):
+    def estado(self, tag): #cria copia das vars
         return {v: z3.Int(f"{v}_{tag}") for v in self.X}
 
-    def subst(self, f, de, para):
+    def subst(self, f, de, para): #passa a formula
         """substitui as variáveis do estado `de` pelas do estado `para` em f"""
         return z3.substitute(f, *[(de[v], para[v]) for v in self.X])
 
-    def I(self, s):
+    def I(self, s): #inicial
         raise NotImplementedError
+
+    def T(self, s, t): #transicao
+        raise NotImplementedError
+
+    def E(self, s): #erro
+        raise NotImplementedError
+
+
+@app.class_definition
+class Anel(SFOTS):
+
+    def __init__(self, N, regenera=False): 
+        #se fosse menor que 2 o successor seria o proprio i.
+        assert N >= 2, "precisa pelo menos 2 processos"
+        self.N, self.regenera = N, regenera
+        self.X = [f"{p}{i}" for i in range(N) for p in "wct"]   #w0,c0,t0,w1 etc
+        self.x = self.estado("x")      #o vetor X
+        self.x_ = self.estado("xp")    #o vetor X' (clone, para o instante seguinte)
+
+    def dom(self, s):
+        #todas as vars em {0,1}
+        return z3.And([z3.And(s[v] >= 0, s[v] <= 1) for v in self.X])
+
+    def I(self, s): #tudo inativo, so t0=1
+        N = self.N
+        return z3.And([s[f"w{i}"] == 0 for i in range(N)]
+                      + [s[f"c{i}"] == 0 for i in range(N)]
+                      + [s["t0"] == 1]
+                      + [s[f"t{i}"] == 0 for i in range(1, N)])
+
+    def E(self, s): #Or dos pares, com ci=1 E cj=1
+        return z3.Or([z3.And(s[f"c{i}"] == 1, s[f"c{j}"] == 1)
+                      for i, j in combinations(range(self.N), 2)])
+
+    def muda(self, s, t, novo):
+        """as variáveis em "novo" ficam com esse valor, todas as outras mantêm"""
+        return z3.And([t[v] == (novo[v] if v in novo else s[v]) for v in self.X])
+
+    def regras(self, s, t): #com j=(i+1) % N
+        """lista (regra, processo, fórmula), serve o BMC"""
+        r = []
+        for i in range(self.N):
+            j = (i + 1) % self.N
+            w, c, tk, tj = f"w{i}", f"c{i}", f"t{i}", f"t{j}"
+            inativo = z3.And(s[w] == 0, s[c] == 0)
+            r.append(("pedir", i, z3.And(inativo, self.muda(s, t, {w: 1}))))
+            r.append(("entrar", i, z3.And(s[w] == 1, s[tk] == 1,
+                                          self.muda(s, t, {w: 0, c: 1}))))
+            r.append(("sair", i, z3.And(s[c] == 1,
+                                        self.muda(s, t, {c: 0, tk: 0, tj: 1}))))
+            r.append(("passar", i, z3.And(inativo, s[tk] == 1,
+                                          self.muda(s, t, {tk: 0, tj: 1}))))
+            if self.regenera:
+                r.append(("regenerar", i, z3.And(s[w] == 1, s[tk] == 0,
+                                                 self.muda(s, t, {tk: 1}))))
+        return r
 
     def T(self, s, t):
-        raise NotImplementedError
-
-    def E(self, s):
-        raise NotImplementedError
+        return z3.And(self.dom(s), self.dom(t),
+                      z3.Or([f for (_, _, f) in self.regras(s, t)]))
 
 
-app._unparsable_cell(
-    """
-    class Anel(SFOTS):
-        \"\"\"SFOTS do anel com N processos (N >= 2). regenera=True junta a regra 'regenerar'\"\"\"
-
-        def __init__(self, N, regenera=False):
-            assert N >= 2, #precisa pelo menos 2 processos
-            self.N, self.regenera = N, regenera
-            self.X = [f\"{p}{i}\" for i in range(N) for p in \"wct\"]   #w0,c0,t0,w1 etc
-            self.x = self.estado(\"x\")      #o vetor X
-            self.x_ = self.estado(\"xp\")    #o vetor X' (clone)
-
-        def dom(self, s):
-            #todas as vars em {0,1}
-            return z3.And([z3.And(s[v] >= 0, s[v] <= 1) for v in self.X])
-
-        def I(self, s):
-            N = self.N
-            return z3.And([s[f\"w{i}\"] == 0 for i in range(N)]
-                          + [s[f\"c{i}\"] == 0 for i in range(N)]
-                          + [s[\"t0\"] == 1]
-                          + [s[f\"t{i}\"] == 0 for i in range(1, N)])
-
-        def E(self, s):
-            return z3.Or([z3.And(s[f\"c{i}\"] == 1, s[f\"c{j}\"] == 1)
-                          for i, j in combinations(range(self.N), 2)])
-
-        def muda(self, s, t, novo):
-            \"\"\"as variáveis em `novo` ficam com esse valor; todas as outras mantêm-se\"\"\"
-            return z3.And([t[v] == (novo[v] if v in novo else s[v]) for v in self.X])
-
-        def regras(self, s, t):
-            \"\"\"lista (regra, processo, fórmula), serve o BMC da alínea 4\"\"\"
-            r = []
-            for i in range(self.N):
-                j = (i + 1) % self.N
-                w, c, tk, tj = f\"w{i}\", f\"c{i}\", f\"t{i}\", f\"t{j}\"
-                inativo = z3.And(s[w] == 0, s[c] == 0)
-                r.append((\"pedir\", i, z3.And(inativo, self.muda(s, t, {w: 1}))))
-                r.append((\"entrar\", i, z3.And(s[w] == 1, s[tk] == 1,
-                                              self.muda(s, t, {w: 0, c: 1}))))
-                r.append((\"sair\", i, z3.And(s[c] == 1,
-                                            self.muda(s, t, {c: 0, tk: 0, tj: 1}))))
-                r.append((\"passar\", i, z3.And(inativo, s[tk] == 1,
-                                              self.muda(s, t, {tk: 0, tj: 1}))))
-                if self.regenera:
-                    r.append((\"regenerar\", i, z3.And(s[w] == 1, s[tk] == 0,
-                                                     self.muda(s, t, {tk: 1}))))
-            return r
-
-        def T(self, s, t):
-            return z3.And(self.dom(s), self.dom(t),
-                          z3.Or([f for (_, _, f) in self.regras(s, t)]))
-    """,
-    name="*Anel",
-)
-
-
-@app.cell
-def _(Anel):
-    def anel(N, regenera=False):
-        """nome pedido no enunciado (R1): devolve o SFOTS do anel"""
-        return Anel(N, regenera)
-
-    return (anel,)
+@app.function
+def anel(N, regenera=False):
+    """devolve o SFOTS do anel"""
+    return Anel(N, regenera)
 
 
 @app.cell(hide_code=True)
@@ -192,21 +186,21 @@ def _():
     mo.md(r"""
     ### Referência independente
 
-    A classe `ReferenciaPython` repete as regras **sem Z3**, sobre estados em tuplos
-    `((w,c,t),...)`, e faz uma pesquisa em largura dos estados acessíveis. Serve para
+    A classe `ReferenciaPython` repete as regras **sem Z3**, sobre estados em tuplos,
+    e faz uma pesquisa em largura dos estados acessíveis. Serve para
     testar o SFOTS e, nas alíneas seguintes, os algoritmos (o enunciado pede-o para $N\le 3$).
     """)
 
 
 @app.class_definition
-class ReferenciaPython:
+class ReferenciaPython: #para o caso de engano numa regra z3, o processo nao falhar
     def __init__(self, N, regenera=False):
         self.N, self.regenera = N, regenera
 
-    def inicial(self):
+    def inicial(self): #estado inicial é um tuplo por processo
         return tuple((0, 0, 1 if i == 0 else 0) for i in range(self.N))
 
-    def sucessores(self, est):
+    def sucessores(self, est): #aplica as mesmas 4 regras e devolve
         N, res = self.N, set()
         for i in range(N):
             j = (i + 1) % N
@@ -230,7 +224,7 @@ class ReferenciaPython:
                 res.add(com({(i, 2): 1}))
         return res
 
-    def acessiveis(self):
+    def acessiveis(self): #pesquisa em largura (BFS) do inicial. Visita todos os estados alcançaveis sem repeticao
         ini = self.inicial()
         vistos, fila = {ini}, deque([ini])
         while fila:
@@ -243,11 +237,11 @@ class ReferenciaPython:
     def e_erro(self, est):
         return sum(p[1] for p in est) >= 2
 
-    def tem_erro(self):
+    def tem_erro(self): #algum estado alcançável tem dois processos com c = 1?
         return any(self.e_erro(e) for e in self.acessiveis())
 
-    def distancia_erro(self):
-        """Nº mínimo de transições de I a um estado de erro (None se não há)"""
+    def distancia_erro(self): #util para BMC, quantos passos ate ao primeiro erro.
+        """nº mínimo de transições de I a um estado de erro (None se não há)"""
         ini = self.inicial()
         dist, fila = {ini: 0}, deque([ini])
         while fila:
@@ -304,71 +298,54 @@ def sucessores_z3(S, est):
     return res
 
 
-@app.cell
-def _(Anel):
-    def test_variaveis_e_dominio():
-        for N in (2, 3, 4):
-            S = Anel(N)
-            assert len(S.X) == 3 * N
-        S = Anel(2)
-        assert not sat(S.T(S.x, S.x_), S.x["w0"] == 5)
-        assert not sat(S.T(S.x, S.x_), S.x_["t1"] == 2)
-
-    return (test_variaveis_e_dominio,)
-
-
-@app.cell
-def _(anel):
-    def test_inicial_e_erro():
-        for N in (2, 3, 4, 5):
-            for reg in (False, True):
-                S = anel(N, reg)
-                assert sat(S.I(S.x)), "I tem de ser satisfazível"
-                assert not sat(S.I(S.x), S.E(S.x)), "I ∧ E tem de ser unsat"
-                assert sat(S.I(S.x), S.T(S.x, S.x_)), "tem de haver transição a partir de I"
-
-    return (test_inicial_e_erro,)
-
-
-@app.cell
-def _(Anel):
-    def test_regra_regenerar():
-        for N in (2, 3):
-            for reg in (False, True):
-                S = Anel(N, reg)
-                nomes = {n for (n, _, _) in S.regras(S.x, S.x_)}
-                assert ("regenerar" in nomes) == reg
-
-    return (test_regra_regenerar,)
-
-
-@app.cell
-def _(Anel):
-    def test_T_igual_a_referencia():
-        for N in (2, 3):
-            for reg in (False, True):
-                S, R = Anel(N, reg), ReferenciaPython(N, reg)
-                for e in R.acessiveis():
-                    assert sucessores_z3(S, e) == R.sucessores(e), \
-                        f"T difere da referência em {e} (N={N}, regenera={reg})"
-
-    return (test_T_igual_a_referencia,)
+@app.function
+def test_variaveis_e_dominio():
+    for N in (2, 3, 4):
+        S = Anel(N)
+        assert len(S.X) == 3 * N
+    S = Anel(2)
+    assert not sat(S.T(S.x, S.x_), S.x["w0"] == 5)
+    assert not sat(S.T(S.x, S.x_), S.x_["t1"] == 2)
 
 
 @app.function
-def test_seguranca_bfs():
+def test_inicial_e_erro():
+    for N in (2, 3, 4, 5):
+        for reg in (False, True):
+            S = anel(N, reg)
+            assert sat(S.I(S.x)), "I tem de ser satisfazível"
+            assert not sat(S.I(S.x), S.E(S.x)), "I ∧ E tem de ser unsat"
+            assert sat(S.I(S.x), S.T(S.x, S.x_)), "tem de haver transição a partir de I"
+
+
+@app.function
+def test_regra_regenerar():
+    for N in (2, 3):
+        for reg in (False, True):
+            S = Anel(N, reg)
+            nomes = {n for (n, _, _) in S.regras(S.x, S.x_)}
+            assert ("regenerar" in nomes) == reg
+
+
+@app.function
+def test_T_igual_a_referencia(): #z3 e nao z3
+    for N in (2, 3):
+        for reg in (False, True):
+            S, R = Anel(N, reg), ReferenciaPython(N, reg)
+            for e in R.acessiveis():
+                assert sucessores_z3(S, e) == R.sucessores(e), \
+                    f"T difere da referência em {e} (N={N}, regenera={reg})"
+
+
+@app.function
+def test_seguranca_bfs(): #z3 e nao z3
     for N in (2, 3):
         assert not ReferenciaPython(N, False).tem_erro()
         assert ReferenciaPython(N, True).tem_erro()
 
 
 @app.cell
-def _(
-    test_T_igual_a_referencia,
-    test_inicial_e_erro,
-    test_regra_regenerar,
-    test_variaveis_e_dominio,
-):
+def _():
     _testes = [test_variaveis_e_dominio, test_inicial_e_erro, test_regra_regenerar,
                test_T_igual_a_referencia, test_seguranca_bfs]
     _linhas = []
@@ -391,7 +368,7 @@ def _():
     mo.md(r"""
     ## Alínea 2 — a $k$-indução falha
 
-    A propriedade de segurança é $P\equiv\neg\mathsf{E}$. Como em `cap3_inducao.py`, para $k+1$ cópias
+    A propriedade de segurança é $P\equiv\neg\mathsf{E}$ (nunca há erro). Como em `cap3_inducao.py`, para $k+1$ cópias
     $X^{(0)},\dots,X^{(k)}$ as condições são todas por contradição (têm de ser `unsat`):
 
     * **(a)** para $j=0,\dots,k-1$: $\mathsf{I}(X^{(0)})\land\bigwedge_{i<j}\mathsf{T}(X^{(i)},X^{(i+1)})\land\neg P(X^{(j)})$
@@ -399,45 +376,61 @@ def _():
 
     A classe `KInducao` implementa-as. `k_inducao(S, k)` é o nome pedido no enunciado (R2): devolve o
     resultado do caso base, do passo e, se o passo falhar, o contra-exemplo (a sequência de $k+1$ estados).
-    O argumento opcional `reforco` serve o bónus (propriedade reforçada com um invariante).
     """)
 
 
 @app.function
-def unsat(*fs):
+def unsat(*fs): #z3 procura um CE, se nao, dá unsat, logo passa
     s = z3.Solver()
     s.add(*fs)
     return s.check() == z3.unsat
 
 
 @app.function
-def valores(S, m, est):
+def valores(S, m, est):#fica 0 ou 1, fica legível
     """estado z3 + modelo -> dicionário {nome: int}"""
     return {v: m.eval(est[v], model_completion=True).as_long() for v in S.X}
 
 
 @app.function
 def para_tuplo(S, d):
-    """dicionário de valores -> tuplo ((w,c,t), ...), o formato da ReferenciaPython"""
+    """converte dicionário de valores -> tuplo ((w,c,t), ...), o formato da ReferenciaPython"""
     return tuple((d[f"w{i}"], d[f"c{i}"], d[f"t{i}"]) for i in range(S.N))
+
+
+@app.function
+def Kinduction_always(declare, init, trans, inv, k):   #do tp2
+    st = [declare(i) for i in range(k + 1)]
+    sol = z3.Solver()
+    sol.add(init(st[0]))
+    for i in range(k - 1):
+        sol.add(trans(st[i], st[i + 1]))
+    sol.add(z3.Or([z3.Not(inv(st[i])) for i in range(k)]))
+    if sol.check() == z3.sat:
+        return "Base falha"
+    sol = z3.Solver()
+    for i in range(k):
+        sol.add(inv(st[i]), trans(st[i], st[i + 1]))
+    sol.add(z3.Not(inv(st[k])))
+    if sol.check() == z3.sat:
+        return "Passo Indutivo falha"
+    return "invariante"
 
 
 @app.class_definition
 class KInducao: #da ficha tp, e do repositório (cap3_inducao.py)
-    def __init__(self, S, reforco=None):
+    def __init__(self, S):
         self.S = S
-        self.reforco = reforco
 
     def P(self, s):
-        p = z3.Not(self.S.E(s))
-        return p if self.reforco is None else z3.And(p, self.reforco(s))
+        return z3.Not(self.S.E(s))
 
     def base(self, k):
-        """lista de k booleanos: a condição (a) com j = 0..k-1 é unsat?"""
+        """lista de k booleanos: verifica se a condição (a) é unsat"""
         S = self.S
         X = [S.estado(f"k{i}") for i in range(k + 1)]
         return [unsat(S.I(X[0]), *[S.T(X[i], X[i + 1]) for i in range(j)], z3.Not(self.P(X[j])))
-                for j in range(k)]
+                for j in range(k)] 
 
     def passo(self, k):
         S = self.S
@@ -448,18 +441,18 @@ class KInducao: #da ficha tp, e do repositório (cap3_inducao.py)
         if s.check() == z3.unsat:
             return True, None
         m = s.model()
-        return False, [valores(S, m, x) for x in X]
+        return False, [valores(S, m, x) for x in X] 
 
     def resultado(self, k):
         b = self.base(k)
         ok, cex = self.passo(k)
-        return {"k": k, "base": b, "passo": ok, "provado": all(b) and ok, "contra_exemplo": cex}
+        return {"k": k, "base": b, "passo": ok, "provado": all(b) and ok, "contra_exemplo": cex} #se falha devolve k+1 estados
 
 
 @app.function
-def k_inducao(S, k, reforco=None):
+def k_inducao(S, k):
     """R2: resultado do caso base e do passo indutivo (e contra-exemplo ao passo, se falhar)"""
-    return KInducao(S, reforco).resultado(k)
+    return KInducao(S).resultado(k)
 
 
 @app.function
@@ -474,10 +467,20 @@ def mostra_estados(S, estados):
     return cab + "\n".join(lin)
 
 
+@app.function
+def test_kinducao_tp2_igual_a_kinducao(): #liga os dois, em n=3 falha
+    for N in (2, 3):
+        S = Anel(N)
+        for k in range(1, 7):
+            tp2 = Kinduction_always(lambda i: S.estado(f"k{i}"), S.I, S.T,
+                                    lambda s: z3.Not(S.E(s)), k)
+            assert (tp2 == "invariante") == k_inducao(S, k)["provado"]
+
+
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    ### O contra-exemplo ao passo indutivo
+    ###O contra-exemplo ao passo indutivo
 
     Cada linha é um estado, em cada processo `wct` diz se está à espera (`w`), na secção crítica (`c`)
     e com o testemunho (`t`). Por exemplo, `011` é "na secção crítica e com o testemunho".
@@ -487,12 +490,12 @@ def _():
 @app.cell
 def _():
     k_ui = mo.ui.slider(1, 6, value=2, label="k", show_value=True)
-    k_ui
+    k_ui 
     return (k_ui,)
 
 
 @app.cell
-def _(Anel, k_ui):
+def _(k_ui):
     _S = Anel(3)
     _r = k_inducao(_S, k_ui.value)
     _R = ReferenciaPython(3).acessiveis()
@@ -508,6 +511,14 @@ def _(Anel, k_ui):
                   f"testemunho(s)**; satisfaz o invariante \"1 testemunho e $c_i\\to t_i$\": "
                   f"**{invariante_a_mao_py(_ini)}**; está nos estados acessíveis: **{_ini in _R}**.")
     mo.md(_txt)
+
+
+@app.cell
+def _(k_ui):
+    _S = Anel(3)
+    _r = Kinduction_always(lambda i: _S.estado(f"k{i}"), _S.I, _S.T,
+                           lambda s: z3.Not(_S.E(s)), k_ui.value)
+    mo.md(f"**k-indução do TP2** (N=3, k={k_ui.value}): `{_r}`")
 
 
 @app.cell(hide_code=True)
@@ -531,43 +542,37 @@ def _():
 
 
 @app.function
-def invariante_a_mao_py(est):
+def invariante_a_mao_py(est): #em python, nao z3, ha um token e quem ta em C tem-no
     """o invariante do argumento informal, sobre um estado ((w,c,t), ...)"""
     return sum(p[2] for p in est) == 1 and all(p[1] == 0 or p[2] == 1 for p in est)
 
 
-@app.cell
-def _(Anel):
-    def test_k_inducao_falha_N3():
-        S = Anel(3)
-        R = ReferenciaPython(3).acessiveis()
-        for k in range(1, 7):
-            r = k_inducao(S, k)
-            assert all(r["base"]), "o caso base tem de ser unsat: o sistema é seguro"
-            assert not r["passo"] and not r["provado"], f"a {k}-indução devia falhar para N=3"
-            cex = r["contra_exemplo"]
-            assert len(cex) == k + 1
-            #o contra-exemplo é uma cadeia de transições válidas, sem erro até ao último estado
-            for a, b in zip(cex, cex[1:]):
-                assert para_tuplo(S, b) in ReferenciaPython(3).sucessores(para_tuplo(S, a))
-            assert all(not ReferenciaPython(3).e_erro(para_tuplo(S, d)) for d in cex[:-1])
-            assert ReferenciaPython(3).e_erro(para_tuplo(S, cex[-1]))
-            #começa num estado inacessível, que viola o invariante "1 testemunho e c_i → t_i"
-            assert para_tuplo(S, cex[0]) not in R
-            assert not invariante_a_mao_py(para_tuplo(S, cex[0]))
-
-    return
+@app.function
+def test_k_inducao_falha_N3():
+    S = Anel(3)
+    R = ReferenciaPython(3).acessiveis()
+    for k in range(1, 7):
+        r = k_inducao(S, k)
+        assert all(r["base"]), "o caso base tem de ser unsat: o sistema é seguro"
+        assert not r["passo"] and not r["provado"], f"a {k}-indução devia falhar para N=3"
+        cex = r["contra_exemplo"]
+        assert len(cex) == k + 1
+        #o contra-exemplo é uma cadeia de transições válidas, sem erro até ao último estado
+        for a, b in zip(cex, cex[1:]):
+            assert para_tuplo(S, b) in ReferenciaPython(3).sucessores(para_tuplo(S, a))
+        assert all(not ReferenciaPython(3).e_erro(para_tuplo(S, d)) for d in cex[:-1])
+        assert ReferenciaPython(3).e_erro(para_tuplo(S, cex[-1]))
+        #começa num estado inacessível, que viola o invariante "1 testemunho e c_i → t_i"
+        assert para_tuplo(S, cex[0]) not in R
+        assert not invariante_a_mao_py(para_tuplo(S, cex[0]))
 
 
-@app.cell
-def _(Anel):
-    def test_k_inducao_N2():
-        S = Anel(2)
-        for k in range(1, 5):
-            assert not k_inducao(S, k)["passo"]
-        assert k_inducao(S, 5)["provado"]
-
-    return
+@app.function
+def test_k_inducao_N2():
+    S = Anel(2)
+    for k in range(1, 5):
+        assert not k_inducao(S, k)["passo"]
+    assert k_inducao(S, 5)["provado"]
 
 
 @app.function
@@ -583,7 +588,7 @@ def _():
     mo.md(r"""
     ## Alínea 3 — PDR, interpolantes e Spacer
 
-    ### Verificação independente de um invariante
+    ###   Verificação independente de um invariante
 
     `e_invariante(S, inv)` recebe uma fórmula `inv` nas variáveis `S.x` e verifica, só com o Z3 (sem nenhum
     dos algoritmos abaixo), os três testes de insatisfazibilidade do enunciado:
@@ -593,17 +598,17 @@ def _():
 
 
 @app.function
-def e_invariante(S, inv):
+def e_invariante(S, inv): #verifica inv so com Z3, sem PDR nem interpolante
     """R3: `inv` é um invariante indutivo que separa I de E? Devolve {condição: bool}"""
     x, y = S.x, S.x_
     invp = S.subst(inv, S.x, S.x_)
-    return {"I ∧ ¬inv": unsat(S.I(x), z3.Not(inv)),
-            "inv ∧ T ∧ ¬inv'": unsat(inv, S.T(x, y), z3.Not(invp)),
-            "inv ∧ E": unsat(inv, S.E(x))}
+    return {"I ∧ ¬inv": unsat(S.I(x), z3.Not(inv)), #todo estado inicial satisfaz inv
+            "inv ∧ T ∧ ¬inv'": unsat(inv, S.T(x, y), z3.Not(invp)), #inv é indutivo
+            "inv ∧ E": unsat(inv, S.E(x))} #inv exclui os estados de erro
 
 
 @app.function
-def inv_a_mao(S):
+def inv_a_mao(S):#em z3
     """o invariante do argumento informal: um só testemunho, e c_i → t_i"""
     x = S.x
     return z3.And(z3.Sum([x[f"t{i}"] for i in range(S.N)]) == 1,
@@ -612,7 +617,7 @@ def inv_a_mao(S):
 
 
 @app.function
-def dimensao(f):
+def dimensao(f): #Conta os predicados atómicos distintos de uma fórmula. Tamanho do invariante
     """nr de predicados atómicos distintos de uma fórmula (medida de tamanho dos invariantes)"""
     vistos, atomos = set(), set()
 
@@ -671,7 +676,7 @@ def carrega_pdr():
 class ViaCFA:
     """tradução SFOTS -> CFA e as duas formas de o resolver: o PDR didático e o Spacer"""
 
-    def __init__(self, S):
+    def __init__(self, S): #constroi as vars do CFA, monta o dicionario "ramos" com as 3 arestas e cria o CFA
         self.S = S
         self.defs = carrega_pdr()
         x = {v: z3.Int(v) for v in S.X}
@@ -681,11 +686,10 @@ class ViaCFA:
                  ("do", "error"): z3.And(S.E(x), S.dom(x), *[xp[v] == x[v] for v in S.X])}
         self.cfa = self.defs["CFA"](S.X, ramos, f"anel N={S.N} regenera={S.regenera}")
 
-    def para_sfots(self, f):
-        """fórmula nas Int(nome) do CFA -> fórmula nas variáveis S.x do SFOTS"""
+    def para_sfots(self, f):#converte uma formula nas vars do CFA para as de S.x,assim o e_invariante pode verificar
         return z3.substitute(f, *[(z3.Int(v), self.S.x[v]) for v in self.S.X])
 
-    def pdr(self, max_N=30, max_passos=3000):
+    def pdr(self, max_N=30, max_passos=3000): #corre o PDR do prof
         p = self.defs["PDR"](self.cfa, max_N=max_N, max_passos=max_passos)
         t0 = time.perf_counter()
         res, testemunha = p.resolve()
@@ -695,7 +699,7 @@ class ViaCFA:
                 "tempo": tempo, "iteracoes": p.N, "lemas": len(p.lemas["do"]),
                 "invariante": inv, "caminho": testemunha if res == "unsat" else None}
 
-    def spacer(self, timeout_ms=60_000):
+    def spacer(self, timeout_ms=60_000): #corre o SPacer diretamente sobre as mesmas CHCs do CFA
         t0 = time.perf_counter()
         res, inv = self.defs["spacer"](self.cfa, timeout_ms)
         tempo = time.perf_counter() - t0
@@ -731,7 +735,7 @@ def _():
 
 @app.function
 def vars_livres(f): #do repositório
-    #constantes inteiras (não interpretadas) que ocorrem em f 
+    #constantes inteiras (não interpretadas) que ocorrem em f, acha as vars comuns de A e B
     vistos, vs = set(), set()
 
     def fv(g):
@@ -751,14 +755,14 @@ def vars_livres(f): #do repositório
 
 
 @app.function
-def tem_quantificadores(f): #do repositório
+def tem_quantificadores(f): #do repositório, ve se tem quantificadores no spacer
     if z3.is_quantifier(f):
         return True
     return z3.is_app(f) and any(tem_quantificadores(c) for c in f.children())
 
 
 @app.function
-def simplifica(f, timeout=10_000): #do repositório
+def simplifica(f, timeout=10_000): #do repositório, simplifica
     """elimina quantificadores (qe2/qe) e simplifica no contexto"""
     if not tem_quantificadores(f):
         return z3.simplify(f)
@@ -773,12 +777,13 @@ def simplifica(f, timeout=10_000): #do repositório
 @app.function
 def interpolate(A, B, timeout=20_000): #ficha tp e do repositório, acrescentei o caso sem vars comuns
     """interpolante de Craig de (A, B) com A ∧ B unsat, calculado com CHCs (Spacer)"""
-    As, Bs = vars_livres(A), vars_livres(B)
+    As, Bs = vars_livres(A), vars_livres(B) 
     comuns = sorted(As & Bs, key=str)
     if not comuns:                       #sem símbolos comuns: o interpolante é False ou True
         return z3.BoolVal(False) if unsat(A) else z3.BoolVal(True)
     Itp = z3.Function("Itp", *([v.sort() for v in comuns] + [z3.BoolSort()]))
-    C = Itp(*comuns)
+    C = Itp(*comuns)  #parte que adicionei sem vars comuns
+    #declara predicado desconhecido e pede ao spacer para resolver
     s = z3.SolverFor("HORN")
     s.set("timeout", timeout)
     s.add(z3.ForAll(list(As), z3.Implies(A, C)),
@@ -786,23 +791,23 @@ def interpolate(A, B, timeout=20_000): #ficha tp e do repositório, acrescentei 
     r = s.check()
     if r != z3.sat:
         raise RuntimeError(f"o Spacer respondeu {r} ao calcular o interpolante")
-    return simplifica(s.model().eval(C))
+    return simplifica(s.model().eval(C)) #oq devolve é o interpolante
 
 
 @app.class_definition
-class Interpolantes:
+class Interpolantes: #implementa os 6 passos
     def __init__(self, S, max_iter=12, max_majorante=8):
         self.S, self.max_iter, self.max_majorante = S, max_iter, max_majorante
         self.registo = []
 
-    def nota(self, n, m, passo, texto):
+    def nota(self, n, m, passo, texto): #regista o que cada passo fez
         self.registo.append((n, m, passo, texto))
 
-    def itp(self, A, B, topo):
+    def itp(self, A, B, topo): #calcula interpolante
         """interpolante de (A, B) reescrito nas variáveis base S.x (a partir do estado `topo`)"""
         return self.S.subst(interpolate(A, B), topo, self.S.x)
 
-    def resolve(self):
+    def resolve(self): 
         S = self.S
         X = lambda i: S.estado(f"X{i}")
         Y = lambda j: S.estado(f"Y{j}")
@@ -858,33 +863,29 @@ class Interpolantes:
 
 
 @app.function
-def itp_mc(S, max_iter=12, max_majorante=8):
+def itp_mc(S, max_iter=12, max_majorante=8): #devolve safe ou unsafe
     """R3: ('safe', invariante) ou ('unsafe', (n, m)) (ou ('unknown', (n, m)) se esgotar os limites)"""
     r = Interpolantes(S, max_iter, max_majorante).resolve()
     return r["resultado"], (r["invariante"] if r["resultado"] == "safe" else (r["n"], r["m"]))
 
 
-@app.cell
-def _(Anel):
-    def corre_todos(N, regenera, algoritmos=("PDR", "Interpolantes", "Spacer")):
-        """corre os algoritmos pedidos e verifica de forma independente os invariantes.
-        Devolve (S, {algoritmo: resultado}, resposta_da_referencia_BFS_ou_None)"""
-        S = Anel(N, regenera)
-        out = {}
-        if "PDR" in algoritmos:
-            out["PDR"] = ViaCFA(S).pdr()
-        if "Interpolantes" in algoritmos:
-            out["Interpolantes"] = Interpolantes(S).resolve()
-        if "Spacer" in algoritmos:
-            out["Spacer"] = ViaCFA(S).spacer()
-        for r in out.values():
-            inv = r.get("invariante")
-            r["inv_ok"] = all(e_invariante(S, inv).values()) if inv is not None else None
-            r["dimensao"] = dimensao(inv) if inv is not None else None
-        ref = ("unsafe" if ReferenciaPython(N, regenera).tem_erro() else "safe") if N <= 3 else None
-        return S, out, ref
-
-    return (corre_todos,)
+@app.function
+def corre_todos(N, regenera, algoritmos=("PDR", "Interpolantes", "Spacer")):
+    #verifica os invariantes
+    S = Anel(N, regenera)
+    out = {}
+    if "PDR" in algoritmos:
+        out["PDR"] = ViaCFA(S).pdr()
+    if "Interpolantes" in algoritmos:
+        out["Interpolantes"] = Interpolantes(S).resolve()
+    if "Spacer" in algoritmos:
+        out["Spacer"] = ViaCFA(S).spacer()
+    for r in out.values():
+        inv = r.get("invariante")
+        r["inv_ok"] = all(e_invariante(S, inv).values()) if inv is not None else None
+        r["dimensao"] = dimensao(inv) if inv is not None else None
+    ref = ("unsafe" if ReferenciaPython(N, regenera).tem_erro() else "safe") if N <= 3 else None
+    return S, out, ref
 
 
 @app.cell(hide_code=True)
@@ -901,7 +902,7 @@ def _():
 
 
 @app.cell
-def _(corre_todos):
+def _():
     res_N2 = {reg: corre_todos(2, reg) for reg in (False, True)}
     _linhas = []
     for _reg, (_S, _out, _ref) in res_N2.items():
@@ -937,72 +938,60 @@ def _(res_N2):
     """)
 
 
-@app.cell
-def _(Anel):
-    def test_e_invariante():
-        for N in (2, 3):
-            S = Anel(N)
-            assert all(e_invariante(S, inv_a_mao(S)).values())            #o invariante informal é indutivo
-            assert not all(e_invariante(S, z3.Not(S.E(S.x))).values())    #¬E não é indutivo
-            assert not e_invariante(S, z3.Not(S.E(S.x)))["inv ∧ T ∧ ¬inv'"]
-            assert not all(e_invariante(S, z3.BoolVal(True)).values())     #True não exclui E
-            assert not all(e_invariante(S, z3.BoolVal(False)).values())
-
-    return
+@app.function
+def test_e_invariante():
+    for N in (2, 3):
+        S = Anel(N)
+        assert all(e_invariante(S, inv_a_mao(S)).values())            #o invariante informal é indutivo
+        assert not all(e_invariante(S, z3.Not(S.E(S.x))).values())    #¬E não é indutivo
+        assert not e_invariante(S, z3.Not(S.E(S.x)))["inv ∧ T ∧ ¬inv'"]
+        assert not all(e_invariante(S, z3.BoolVal(True)).values())     #True não exclui E
+        assert not all(e_invariante(S, z3.BoolVal(False)).values())
 
 
-@app.cell
-def _(Anel):
-    def test_spacer_concorda_com_bfs():
-        for N in (2, 3):
-            for reg in (False, True):
-                S = Anel(N, reg)
-                r = ViaCFA(S).spacer()
-                esperado = "unsafe" if ReferenciaPython(N, reg).tem_erro() else "safe"
-                assert r["resultado"] == esperado
-                if esperado == "safe":
-                    assert all(e_invariante(S, r["invariante"]).values())
-
-    return
-
-
-@app.cell
-def _(Anel):
-    def test_itp_mc_N2():
+@app.function
+def test_spacer_concorda_com_bfs():
+    for N in (2, 3):
         for reg in (False, True):
-            S = Anel(2, reg)
-            veredicto, dado = itp_mc(S)
-            R = ReferenciaPython(2, reg)
-            if R.tem_erro():
-                assert veredicto == "unsafe"
-                assert sum(dado) == R.distancia_erro()               #(n, m) com n + m = comprimento mínimo
-            else:
-                assert veredicto == "safe"
-                assert all(e_invariante(S, dado).values())
-
-    return
-
-
-@app.cell
-def _(Anel):
-    def test_pdr_N2():
-        for reg in (False, True):
-            S = Anel(2, reg)
-            r = ViaCFA(S).pdr()
-            R = ReferenciaPython(2, reg)
-            if R.tem_erro():
-                assert r["resultado"] == "unsafe"
-                assert len(r["caminho"]) - 3 == R.distancia_erro()   #system → do → … → do → error
-            else:
-                assert r["resultado"] == "safe"
+            S = Anel(N, reg)
+            r = ViaCFA(S).spacer()
+            esperado = "unsafe" if ReferenciaPython(N, reg).tem_erro() else "safe"
+            assert r["resultado"] == esperado
+            if esperado == "safe":
                 assert all(e_invariante(S, r["invariante"]).values())
 
-    return
+
+@app.function
+def test_itp_mc_N2():
+    for reg in (False, True):
+        S = Anel(2, reg)
+        veredicto, dado = itp_mc(S)
+        R = ReferenciaPython(2, reg)
+        if R.tem_erro():
+            assert veredicto == "unsafe"
+            assert sum(dado) == R.distancia_erro()               #(n, m) com n + m = comprimento mínimo
+        else:
+            assert veredicto == "safe"
+            assert all(e_invariante(S, dado).values())
+
+
+@app.function
+def test_pdr_N2():
+    for reg in (False, True):
+        S = Anel(2, reg)
+        r = ViaCFA(S).pdr()
+        R = ReferenciaPython(2, reg)
+        if R.tem_erro():
+            assert r["resultado"] == "unsafe"
+            assert len(r["caminho"]) - 3 == R.distancia_erro()   #system → do → … → do → error
+        else:
+            assert r["resultado"] == "safe"
+            assert all(e_invariante(S, r["invariante"]).values())
 
 
 @app.function
 def test_pdr_usa_o_codigo_do_repositorio():
-    """A tradução não reimplementa o PDR: usa a classe PDR do pdr_lia.py."""
+    """A tradução não reimplementa o PDR: usa a classe PDR do pdr_lia.py"""
     d = carrega_pdr()
     assert {"PDR", "CFA", "spacer", "e_modelo"} <= set(d)
 
@@ -1010,7 +999,7 @@ def test_pdr_usa_o_codigo_do_repositorio():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    ## Alínea 4 — a variante com regeneração e o traço de erro (BMC)
+    ##Alínea 4 —a variante com regeneração e o traço de erro (BMC)
 
     Com a regra **regenerar** ($w_i\land\neg t_i\to t_i'=1$) um processo à espera sem testemunho cria um
     segundo, e o argumento do "um só testemunho" cai. O Spacer, o PDR e os interpolantes detetam-no (tabela acima).
@@ -1091,14 +1080,14 @@ def _():
 
 
 @app.cell
-def _(Anel, n_bmc_ui):
+def _(n_bmc_ui):
     _N = n_bmc_ui.value
     _S, _Sreg = Anel(_N), Anel(_N, regenera=True)
     _seg = bmc(_S, 8)
     _tr = bmc(_Sreg, 8)
     assert _seg is None and _tr is not None and e_traco(_Sreg, _tr)
     mo.md(f"""
-    **versão segura** ($N={_N}$): `bmc(S, 8)` = `{_seg}` — nenhum erro até 8 transições (a prova de segurança vem da alínea 3)
+    **versão segura** ($N={_N}$): `bmc(S, 8)` = `{_seg}` — nenhum erro até 8 transições
 
     **com regeneração** ($N={_N}$): traço de erro com **{_tr['comprimento']} transições** (o mais curto,
     `e_traco` confirma que é um traço do SFOTS). Cada estado é `wct` por processo
@@ -1109,46 +1098,37 @@ def _(Anel, n_bmc_ui):
     """)
 
 
-@app.cell
-def _(Anel):
-    def test_bmc_traco_mais_curto():
-        for N in (2, 3, 4):
-            #não há erro até K
-            assert bmc(Anel(N), 8) is None
-            #com regeneração: o comprimento coincide com a pesquisa em largura e o traço é válido
-            S = Anel(N, True)
-            tr = bmc(S, 8)
-            assert tr is not None
-            assert tr["comprimento"] == ReferenciaPython(N, True).distancia_erro()
-            assert e_traco(S, tr)
-            assert any(r == "regenerar" for r, _ in tr["passos"])
-
-    return
-
-
-@app.cell
-def _(Anel):
-    def test_bmc_respeita_o_limite():
-        S = Anel(3, True)
-        assert bmc(S, 4) is None                      #o traço mais curto tem 5 transições
-        assert bmc(S, 5)["comprimento"] == 5
-
-    return
-
-
-@app.cell
-def _(Anel):
-    def test_e_traco_rejeita_tracos_falsos():
-        S = Anel(2, True)
+@app.function
+def test_bmc_traco_mais_curto():
+    for N in (2, 3, 4):
+        #não há erro até K
+        assert bmc(Anel(N), 8) is None
+        #com regeneração: o comprimento coincide com a pesquisa em largura e o traço é válido
+        S = Anel(N, True)
         tr = bmc(S, 8)
-        mau = {**tr, "passos": [("pedir", 0)] + tr["passos"][1:]}          #regra errada num passo
-        assert not e_traco(S, mau) or tr["passos"][0] == ("pedir", 0)
-        mau2 = {**tr, "estados": tr["estados"][:-1], "passos": tr["passos"][:-1]}   #não acaba em E
-        assert not e_traco(S, mau2)
-        outro = Anel(2)                                                      #sem regenerar: o traço deixa de ser válido
-        assert not e_traco(outro, tr)
+        assert tr is not None
+        assert tr["comprimento"] == ReferenciaPython(N, True).distancia_erro()
+        assert e_traco(S, tr)
+        assert any(r == "regenerar" for r, _ in tr["passos"])
 
-    return
+
+@app.function
+def test_bmc_respeita_o_limite():
+    S = Anel(3, True)
+    assert bmc(S, 4) is None                      #o traço mais curto tem 5 transições
+    assert bmc(S, 5)["comprimento"] == 5
+
+
+@app.function
+def test_e_traco_rejeita_tracos_falsos():
+    S = Anel(2, True)
+    tr = bmc(S, 8)
+    mau = {**tr, "passos": [("pedir", 0)] + tr["passos"][1:]}          #regra errada num passo
+    assert not e_traco(S, mau) or tr["passos"][0] == ("pedir", 0)
+    mau2 = {**tr, "estados": tr["estados"][:-1], "passos": tr["passos"][:-1]}   #não acaba em E
+    assert not e_traco(S, mau2)
+    outro = Anel(2)                                                      #sem regenerar: o traço deixa de ser válido
+    assert not e_traco(outro, tr)
 
 
 @app.cell(hide_code=True)
@@ -1158,7 +1138,7 @@ def _():
 
     Para cada $N$ e para a versão segura e a variante com regeneração, a tabela regista de cada algoritmo o
     resultado, o tempo, as iterações (frames do PDR; pares $(n,m)$ distintos nos interpolantes; o Spacer não
-    as expõe), a dimensão do invariante (nº de predicados atómicos, e lemas no PDR) e se o invariante passa em
+    as expõe), a dimensão do invariante e se o invariante passa em
     `e_invariante`. A coluna **BFS** é a referência independente (só para $N\le3$).
 
     **Onde fica o limite.** Tempos medidos (máquina com 2 núcleos, os do $N=4$ do PDR e dos interpolantes
@@ -1169,7 +1149,7 @@ def _():
     |---|---|---|---|
     | 2 | 5–7 s | 0,6–0,8 s | ≈ 0,1 s |
     | 3 | 39–55 s | 5–10 s | 0,2–0,3 s |
-    | 4 | ≈ 630–660 s (533 lemas na versão segura) | seguro: **`unknown`** (o Spacer não calcula um interpolante em 20 s); com regeneração: ≈ 107 s | 0,5–1 s |
+    | 4 | ≈ 630–660 s  | seguro: **`unknown`** (o Spacer não calcula um interpolante em 20 s); com regeneração: ≈ 107 s | 0,5–1 s |
     | 5 | — | — | ≈ 1 s |
     | 6 | — | — | 2–4 s |
 
@@ -1193,8 +1173,8 @@ def _():
 
 
 @app.cell
-def _(com_itp_ui, com_pdr_ui, corre_todos, correr_ui, n_max_ui, res_N2):
-    mo.stop(not correr_ui.value, mo.md("_Escolha o N máximo e carregue em **Correr a comparação** "
+def _(com_itp_ui, com_pdr_ui, correr_ui, n_max_ui, res_N2):
+    mo.stop(not correr_ui.value, mo.md("_Escolhe o N máximo e carregue em **Correr a comparação** "
                                        "(para N = 2 os resultados já calculados acima são reutilizados)._"))
     _algs = (["PDR"] if com_pdr_ui.value else []) + (["Interpolantes"] if com_itp_ui.value else []) + ["Spacer"]
     _linhas, _concordam = [], True
@@ -1224,79 +1204,36 @@ def _(com_itp_ui, com_pdr_ui, corre_todos, correr_ui, n_max_ui, res_N2):
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    **Leitura da tabela.**
+    **Leitura da tabela**
 
-    * **Spacer** é de longe o mais rápido e o que dá os invariantes mais pequenos: generaliza com
-      interpolação (lemas de Farkas) e descobre sozinho as quatro famílias de factos que o argumento
-      informal usa ("não há dois testemunhos", "não há dois processos na secção crítica", ...).
+    * **Spacer** é o mais rápido e o que dá os invariantes mais pequenos: generaliza com
+      interpolação e descobre sozinho as quatro famílias de factos que o argumento
+      informal usa.
     * **PDR didático** acaba por encontrar um invariante (só com MBP e retirada de literais), mas gasta muitas
       obrigações e produz centenas de lemas em $N=4$, o que lhe dá o tempo mais alto e o faz crescer depressa com $N$.
     * **Interpolantes**: o invariante vem do interpolante $C$ ou do majorante $S$, que são fórmulas
-      grandes (dezenas a mais de uma centena de átomos) porque são projeções de $R_n$. O custo é dominado por `qe`
-      e pelas chamadas ao Spacer, e em $N=4$ (versão segura) o algoritmo devolve `unknown`.
+      grandes porque são projeções de $R_n$. O custo é dominado por `qe`
+      e pelas chamadas ao Spacer, e em $N=4$ o algoritmo devolve `unknown`.
     * Na variante com regeneração **todos** concluem *unsafe*; o PDR dá o caminho no CFA e os interpolantes o par
       $(n,m)$ com $n+m=5$, o comprimento do traço mais curto (o que o `bmc` da alínea 4 confirma).
     """)
 
 
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## Bónus do enunciado — invariante à mão e $k$-indução reforçada
-
-    O invariante que traduz o argumento informal é $\mathsf{inv}\equiv(\sum_i t_i=1)\land\bigwedge_i(c_i\to t_i)$.
-    Verifica-se que é indutivo com `e_invariante`. Reforçando a propriedade $P\equiv\neg\mathsf{E}$ com
-    $\mathsf{inv}$, a **1-indução** já funciona (o que a $k$-indução simples não conseguia para $N=3$):
-    """)
-
-
-@app.cell
-def _(Anel):
-    _linhas = []
-    for _N in (2, 3, 4, 5):
-        _S = Anel(_N)
-        _ei = e_invariante(_S, inv_a_mao(_S))
-        _simples = k_inducao(_S, 1)
-        _reforcada = k_inducao(_S, 1, reforco=lambda s, _S=_S: z3.substitute(
-            inv_a_mao(_S), *[(_S.x[v], s[v]) for v in _S.X]))
-        assert all(_ei.values()) and _reforcada["provado"]
-        _linhas.append(f"| {_N} | {'✅' if all(_ei.values()) else '❌'} | "
-                       f"{'✅' if _simples['provado'] else '❌'} | {'✅' if _reforcada['provado'] else '❌'} |")
-    mo.md("| N | `inv` é indutivo | 1-indução de ¬E | 1-indução de ¬E ∧ inv |\n|---|---|---|---|\n"
-          + "\n".join(_linhas))
-
-
-@app.cell
-def _(Anel):
-    def test_inducao_reforcada():
-        for N in (2, 3, 4):
-            S = Anel(N)
-            assert all(e_invariante(S, inv_a_mao(S)).values())
-            refor = lambda s, S=S: z3.substitute(inv_a_mao(S), *[(S.x[v], s[v]) for v in S.X])
-            assert k_inducao(S, 1, reforco=refor)["provado"]
-            assert not k_inducao(S, 1)["provado"]
-
-    return
-
-
-@app.cell
-def _(corre_todos):
-    def test_concordancia_N2():
-        """os três algoritmos concordam entre si e com a BFS (versão segura e com regeneração). Gerado por LLM."""
-        for reg in (False, True):
-            S, out, ref = corre_todos(2, reg)
-            assert {r["resultado"] for r in out.values()} == {ref}
-            for r in out.values():
-                if r["resultado"] == "safe":
-                    assert r["inv_ok"]
-
-    return
+@app.function
+def test_concordancia_N2():
+    """os algoritmos concordam entre si e com a BFS (versão segura e com regeneração)."""
+    for reg in (False, True):
+        S, out, ref = corre_todos(2, reg)
+        assert {r["resultado"] for r in out.values()} == {ref}
+        for r in out.values():
+            if r["resultado"] == "safe":
+                assert r["inv_ok"]
 
 
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    ## Como correr os testes
+    ##como correr os testes
 
     * Na linha de comandos: `pytest anel_testemunho.py` (precisa de `pytest`).
     * Neste notebook: as células com `assert` falham (ficam vermelhas) se algo estiver mal: a tabela do
@@ -1313,7 +1250,7 @@ def _():
 
     Link do diálogo: https://chatgpt.com/share/6b15d868-5808-83eb-a1a3-fd5ff5563809
 
-    ##Uso da ficha TP e do repositório do docente.
+    ##Uso da ficha TP e do repositório do docente
     Parte do código foi feito com ajuda da ficha da aula TP e do repositório de LC, como mencionado ao início e nos comentários dos códigos.
     """)
 
