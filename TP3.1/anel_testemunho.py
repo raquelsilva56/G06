@@ -55,7 +55,7 @@ def _():
         (passos 1–6 e rotina do majorante) e as funções auxiliares `free_vars`, `tem_quantificadores`
         e `simplifica`, que adaptei para a classe `Interpolantes`;
       * Cap4_Verificacao_de_Modelos_parte1–3.md: $k$-invariantes e invariantes relativos, interpolantes,
-        CFAs, PDR, CHCs e o exemplo do barqueiro (que serviu de modelo para o sistema de CHCs de `e_invariante`).
+        CFAs, PDR, CHCs.
     * **Ficha da TP**: foi usada para a função de interpolantes.
 
     Recurso de LLM com o link para o diálogo no fim do notebook.
@@ -446,7 +446,7 @@ class KInducao: #da ficha tp, e do repositório (cap3_inducao.py)
     def resultado(self, k):
         b = self.base(k)
         ok, cex = self.passo(k)
-        return {"k": k, "base": b, "passo": ok, "provado": all(b) and ok, "contra_exemplo": cex} #se falha devolve k+1 estados
+        return {"k": k, "base": b, "passo": ok, "provado": all(b) and ok, "contra_exemplo": cex}
 
 
 @app.function
@@ -604,7 +604,7 @@ def e_invariante(S, inv): #verifica inv so com Z3, sem PDR nem interpolante
     invp = S.subst(inv, S.x, S.x_)
     return {"I ∧ ¬inv": unsat(S.I(x), z3.Not(inv)), #todo estado inicial satisfaz inv
             "inv ∧ T ∧ ¬inv'": unsat(inv, S.T(x, y), z3.Not(invp)), #inv é indutivo
-            "inv ∧ E": unsat(inv, S.E(x))} #inv exclui os estados de erro
+            "inv ∧ E": unsat(inv, S.E(x))} #
 
 
 @app.function
@@ -649,14 +649,6 @@ def _():
     | `system → do` | $\mathsf{I}(X')\land\mathsf{dom}(X')$ | inicialização |
     | `do → do` | $\mathsf{T}(X,X')$ | transição |
     | `do → error` | $\mathsf{E}(X)\land\mathsf{dom}(X)\land X'=X$ | guarda de erro |
-
-    **Justificação.** O sistema de CHCs do `pdr_lia.py` é
-    $\mathtt{True}\to P_{\mathsf{system}}$, $P_\ell\land\tau_{\ell,\ell'}\to P_{\ell'}$, $P_{\mathsf{error}}\to\mathtt{False}$.
-    Com os três ramos acima ele é equivalente a: $\mathsf{I}\to P_{\mathsf{do}}$, $P_{\mathsf{do}}\land\mathsf{T}\to P_{\mathsf{do}}'$ e
-    $P_{\mathsf{do}}\land\mathsf{E}\to P_{\mathsf{error}}$ (que é `False`), ou seja, $P_{\mathsf{do}}$ é exatamente um
-    invariante indutivo que separa $\mathsf{I}$ de $\mathsf{E}$, e o sistema tem modelo sse $\Sigma$ é seguro.
-    O domínio $\{0,1\}$ está em **todos** os ramos que escrevem em $X'$ (em `system → do` e, via $\mathsf{T}$, em
-    `do → do`); em `do → error` só se lê $X$ e copia-se para $X'$, por isso põe-se $\mathsf{dom}(X)$ à entrada.
 
     O `pdr_lia.py` é um notebook marimo, por isso é carregado com `app.run()` (que devolve as suas definições:
     `PDR`, `CFA`, `spacer`, ...). Tem de estar na mesma pasta que este ficheiro.
@@ -791,7 +783,7 @@ def interpolate(A, B, timeout=20_000): #ficha tp e do repositório, acrescentei 
     r = s.check()
     if r != z3.sat:
         raise RuntimeError(f"o Spacer respondeu {r} ao calcular o interpolante")
-    return simplifica(s.model().eval(C)) #oq devolve é o interpolante
+    return simplifica(s.model().eval(C))
 
 
 @app.class_definition
@@ -1236,6 +1228,7 @@ def _():
     ##como correr os testes
 
     * Na linha de comandos: `pytest anel_testemunho.py` (precisa de `pytest`).
+    * Para abrir o marimo: ython -m marimo edit --no-sandbox anel_testemunho.py
     * Neste notebook: as células com `assert` falham (ficam vermelhas) se algo estiver mal: a tabela do
       $N=2$ confirma o acordo entre algoritmos, a BFS e `e_invariante`, e a alínea 4 confirma o traço com `e_traco`.
     * O `pdr_lia.py` do [repositório LC](https://github.com/jmvalenca/LC.git) tem de estar na mesma pasta.
