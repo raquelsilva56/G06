@@ -36,7 +36,7 @@ with app.setup:
         substitute,
         sat,
         unsat,
-        Then
+        Then,
     )
     import math
 
@@ -76,7 +76,12 @@ def _():
     Começamos com um vetor de estado $X = (n, r, s, t)$ parametrizado por $w$ e por um upperbound $B$ (i.e. $B \leq 2^w$). $\texttt{tipo} \in \{{\texttt{BitVec}, \texttt{Int}}\}$.
 
     Temos locais `system`, `do`, `body`, `stop` e `error`. Separamos o local da decisão (`do`) do corpo do ciclo (`body`), Assim a transição da decisão é a identidade.
-    Baseado nas notas da 3a parte, fazemos a verificação de overflow a priori, i.e. nos ramos `do -> error` e `do -> stop`. Desta forma atingimos `error` no passo anterior da soma resultar num overflow. Usamos `BvAddNoOverflow` para detectar overflow sem alargar as variáveis de estado.
+    Baseado nas notas da 3a parte, fazemos a verificação de overflow a priori, i.e. nos ramos `do -> error` e `do -> stop`. Desta forma atingimos `error` no passo anterior da soma resultar num overflow.
+    Usamos `BvAddNoOverflow` para detectar overflow sem alargar as variáveis de estado.
+
+    Em `BitVec` testamos primeiro $t+2$ e só depois $s+(t+2)$, i.e. a segunda soma só é avaliada se a primeira não deu a volta.
+    Nenhuma outra operação dá a volta antes deste teste: só se entra em body sem overflow, e aí $r+1 \leq 2^{w/2}-1$; e na pós-condição estendemos para $2w+1$ bits, onde $(r+1)^2 \leq 2^{2w}$ cabe sempre.
+    Preferimos `BVAddNoOverflow` a alargar as variáveis para que o estado continue com $w$ bits, como no programa
     """)
     return
 
@@ -114,9 +119,9 @@ class CFA:
 
     def __init__(self, w: int, B: int, tipo: str = "BitVec"):
         # useful: https://z3prover.github.io/api/html/namespacez3py.html#a9fac3a80c523aa1b76ec03917bfdc7e5
-        # assert w >= 2 and w % 2 == 0
-        # assert 0 < B <= (1 << w)
-        # assert tipo in ("BitVec", "Int")
+        assert w >= 2 and w % 2 == 0
+        assert 0 < B <= (1 << w)
+        assert tipo in ("BitVec", "Int")
 
         self.w = w
         self.B = B
@@ -236,6 +241,35 @@ class CFA:
                 (s, s + t + self._c(2)),
             )
         raise ValueError(f"local nao existe: {loc}")
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    Para cada local mostramos que $wp_\ell(\varphi)$, com $\varphi$ a pós-condição do programa, e verificamos que $wp_\ell$ coincide com a relação de transição $T_\ell$; como $T_\ell$ é determinística, $wp_\ell(Q)(X) \leftrightarrow Q(X')$ sempre que $T_\ell(X, X')$.
+    """)
+    return
+
+
+@app.cell
+def _():
+    def run_wp(w=4):
+        cfas = {tipo: CFA(w, 1 << w, tipo) for tipo in ("Int", "BitVec")}
+        rows = []
+        for l in CFA.LOCS:
+            row = {"Local": l}
+            for tipo, cfa in cfas.items():
+                Q = cfa.post
+                s = Solver()
+                s.add(cfa.T(l), Not(cfa.wp(l, Q(cfa.X)) == Q(cfa.X_)))
+                row[f"wp ok ({tipo})"] = s.check() == unsat
+                if tipo == "Int":
+                    row["wp_l(post)"] = str(cfa.wp(l, Q(cfa.X)))
+            rows.append(row)
+        return rows
+
+    mo.ui.table(run_wp())
+    return
 
 
 @app.cell(hide_code=True)
@@ -405,7 +439,7 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    Podemos observar que mesmo para valores extremos ($w = 2$ e timeout de 60s ), o spacer responde unknown no caso do int, o que demonstra a limitação apontada no enunciado para condições não-lineares.
+    No nosso sistema, pudemos observar que mesmo para valores extremos ($w = 2$ e timeout de 60s ), o spacer responde unknown no caso do int, o que demonstra a limitação apontada no enunciado para condições não-lineares.
     Para o BitVec, o spacer começa a demorar a partir de valores $w > 6$.
     """)
     return
@@ -415,9 +449,33 @@ def _():
 def _():
     # uso de LLM: para gerar os sliders dinâmicos. modificamos os valores e limites para e.g. aproximar do comportamento esperado para cada w, timeouts que não travem, etc
     # https://share.gemini.google/UEGtcDgfez3E
-    w_bv = mo.ui.slider(2, 12, step=2, value=8, show_value=True, debounce=True, label="w max (BitVec)")
-    w_int = mo.ui.slider(2, 12, step=2, value=6, show_value=True, debounce=True, label="w max (Int)")
-    tout = mo.ui.slider(1, 60, step=1, value=5, show_value=True, debounce=True, label="Timeout (s)")
+    w_bv = mo.ui.slider(
+        2,
+        12,
+        step=2,
+        value=8,
+        show_value=True,
+        debounce=True,
+        label="w max (BitVec)",
+    )
+    w_int = mo.ui.slider(
+        2,
+        12,
+        step=2,
+        value=6,
+        show_value=True,
+        debounce=True,
+        label="w max (Int)",
+    )
+    tout = mo.ui.slider(
+        1,
+        60,
+        step=1,
+        value=5,
+        show_value=True,
+        debounce=True,
+        label="Timeout (s)",
+    )
     mo.hstack([w_bv, w_int, tout], justify="start", gap=2)
     return tout, w_bv, w_int
 
@@ -457,7 +515,7 @@ def _(chcs_pos, chcs_pre, check_model, spacer, tout, w_bv, w_int):
         return rows
 
     mo.ui.table(run_r2(ws_bv, ws_int, t_ms))
-    return B_max, ws_int
+    return (B_max,)
 
 
 @app.cell(hide_code=True)
@@ -507,7 +565,7 @@ def _():
 
 
 @app.cell
-def _(B_max, ws_int):
+def _(B_max):
     # simular o mesmo programa (ver célula de introdução) em python puro. parametrizamos n e w.
     def sim_prog(n, w):
         L = (1 << w) - 1
@@ -544,7 +602,7 @@ def _(B_max, ws_int):
             )
         return rows
 
-    mo.ui.table(run_sim(ws_int))
+    mo.ui.table(run_sim())
     return
 
 
@@ -552,6 +610,21 @@ def _(B_max, ws_int):
 def _():
     mo.md(r"""
     Como vimos em R2, o Spacer não escala em BitVec para $w \ge 6$ e devolve unknown em Int devido à não-linearidade. Então, em vez de pedir ao Spacer, propomos uma interpretação candidata $M$ em Int para o sistema chcs_pre e provamos com o Z3 que, após substituição, todas as cláusulas são válidas (negação é unsat):
+
+    Começamos com o invariante de ciclo que relaciona as variáveis de cada iteração
+    $$
+    \mathsf{inv} := (0 \leq n < B) \land (r \geq 0) \land (t = 2r + 1) \land (s = (r + 1)^2) \land (r^2 \leq n)
+    $$
+    Fazemos uma conjunção em cada local do chcs_pre com as guardas que dão entrada:
+    - `system`: `True`
+    - `do`: $\mathsf{inv}$
+    - `body`: $\mathsf{inv} \land (s \leq n) \land (s + t + 2 \leq 2^w - 1)$
+    - `stop`: $\mathsf{inv} \land (s > n)$
+    - `error`: `False`
+
+    A condição de stop deixa provada a correção parcial.
+
+    Adicionalmente, para provar que $B_{max}(w) + 1$ é inseguro, nós fazemos o traço de system até error com bounded model checking.
     """)
     return
 
@@ -643,15 +716,54 @@ def _(B_max, bmc_err, cand_pre, chcs_pre, check_interp, check_trace, spacer):
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
+    ## Extensão bônus escala ($w =  32, 64$)
+    Como com esté método só precisamos verificar 8 fórmulas SMT sem quantificadores (ao invés de explorar o espaço como em R2). Podemos verificar tamém para valores de $w$ maiores com facilidade.
+    """)
+    return
+
+
+@app.cell
+def _(B_max, cand_pre, check_interp):
+    def run_32_64(ws=(16, 32, 64), timeout=5000):
+        rows = []
+        for w in ws:
+            cfa = CFA(w, B_max(w), "Int")
+            t0 = time.perf_counter()
+            ok, _ = check_interp(cfa, "pre", cand_pre(cfa), True, timeout)
+            rows.append(
+                {
+                    "w": w,
+                    "B_max(w)": cfa.B,
+                    "Seguro (M valido)": ok,
+                    "Tempo (s)": round(time.perf_counter() - t0, 3),
+                }
+            )
+        return rows
+
+    mo.ui.table(run_32_64())
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
     ## R4
 
     Definimos a função de ranking linear:
 
     $$
-    \rho = n - s
+    \rho(X) = n - s
     $$
 
-    A demonstração segue pelo fato de que os inteiros são bem-fundados (todo: expandir)
+    A demonstração segue pelo fato de que os inteiros são bem-fundados:
+    - Quando a guarda do ciclo se verifica, temos $s \leq n$, o que implica que $n - s \geq 0$.
+    - Sendo $n', s'$ os valores das variáveis numa iteração à frente, como $t \geq 1$, temos $\rho(X') = n - (s + t  +2) = \rho(X) - (t + 2) < \rho(X)$.
+
+    Portanto, podemos concluir que o ciclo deve abandonar a guarda num número finito  de loops. Como já provamos a correção parcial (i.e., o estado `error` é inacessível), fica provada a correção total do programa.
+
+    Como a terminação não depende da pós quadrática, podemos resolver pelo spacer sem ter os problemas que tivemos com aritmética não-linear.
+
+    Ademais confirmamos com o Z3 invariante que definimos em R3 implicam as duas condições necessárias de $\rho$.
     """)
     return
 
@@ -759,7 +871,13 @@ def _(B_max, chcs_term, check_term_model, check_term_r3, spacer):
                     "Modelo CHC valido": ok_sp,
                     "Inv R3 valido": ok_r3,
                     "Tempo (s)": round(dt, 3),
-                    "P_do (Spacer)": str(Then("qe", "ctx-solver-simplify")(res["do"]).as_expr()) if st == "sat" else "",
+                    "P_do (Spacer)": str(
+                        # assistência de LLM: para simplificar as fórmulas
+                        # https://share.gemini.google/r5GF6Qgvjady
+                        Then("qe", "ctx-solver-simplify")(res["do"]).as_expr()
+                    )
+                    if st == "sat"
+                    else "",
                 }
             )
         return rows
