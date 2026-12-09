@@ -1030,14 +1030,14 @@ class BMC:
 
 
 @app.function
-def bmc(S, K):
+def bmc(S, K): #cria k+1 copias das vars e pergunta ao z3 se é satisfazivel
     """R4: o traço mais curto de I a E com comprimento <= K, ou None
     Traço ={'comprimento', 'estados' [dicionários], 'passos' [(regra, processo)]}"""
     return BMC(S).traco(K)
 
 
 @app.function
-def e_traco(S, traco):
+def e_traco(S, traco): #valida sem ver no solver. Avalia os valores concretos
     """verifica se o traço é mesmo um traço do SFOTS. Começa em I, cada passo satisfaz T (e a regra indicada), acaba em E"""
     est = [{v: z3.IntVal(d[v]) for v in S.X} for d in traco["estados"]]
     verdade = lambda f: z3.is_true(z3.simplify(f))
@@ -1133,24 +1133,7 @@ def _():
     as expõe), a dimensão do invariante e se o invariante passa em
     `e_invariante`. A coluna **BFS** é a referência independente (só para $N\le3$).
 
-    **Onde fica o limite.** Tempos medidos (máquina com 2 núcleos, os do $N=4$ do PDR e dos interpolantes
-    foram medidos com quatro processos em paralelo, por isso são **majorantes**: sozinhos seriam bem menores,
-    mas a ordem de grandeza mantém-se):
-
-    | $N$ | PDR didático | interpolantes (`itp_mc`) | Spacer |
-    |---|---|---|---|
-    | 2 | 5–7 s | 0,6–0,8 s | ≈ 0,1 s |
-    | 3 | 39–55 s | 5–10 s | 0,2–0,3 s |
-    | 4 | ≈ 630–660 s  | seguro: **`unknown`** (o Spacer não calcula um interpolante em 20 s); com regeneração: ≈ 107 s | 0,5–1 s |
-    | 5 | — | — | ≈ 1 s |
-    | 6 | — | — | 2–4 s |
-
-    * O **PDR didático** cresce depressa mas **termina e dá a resposta certa** até $N=4$, é o `unknown` dos interpolantes em $N=4$ que mostra o limite deles, e não o do PDR.
-    * Os **interpolantes** esgotam-se primeiro na versão segura: cada interpolante é uma chamada ao Spacer sobre
-      fórmulas com $3N$ variáveis duplicadas, e a $S\leftarrow S\lor C^\ast$ do majorante acumula disjunções.
-    * O **Spacer** aplicado diretamente às CHCs do CFA não tem limite prático aqui ($N=6$ em poucos segundos).
-
-    Por isso a tabela interativa abaixo corre por omissão só $N=2$, o botão chega a $N=3$.
+    Onde fica o limite: ver a tabela interativa abaixo. Pela ordem de grandeza, o PDR e os interpolantes deixam de responder em tempo razoável a partir de N=4, e o Spacer continua a responder bem até N=6.
     """)
 
 
